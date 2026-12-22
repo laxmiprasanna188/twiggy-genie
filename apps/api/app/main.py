@@ -1,0 +1,54 @@
+from app.auth import get_current_user
+from fastapi import Depends
+from app.routers.restaurants import router as restaurants_router
+
+from app.routers.cart import router as cart_router
+from fastapi import FastAPI
+from sqlalchemy import text
+from app.routers.auth import router as auth_router
+from app.routers.orders import router as orders_router
+from app.database import engine
+from app.routers.eval import router as eval_router
+
+app = FastAPI(
+    title="Twiggy Genie API",
+    description="AI-powered food ordering API",
+    version="1.0.0",
+)
+
+# Register API routers
+app.include_router(eval_router)
+app.include_router(auth_router)
+app.include_router(restaurants_router)
+app.include_router(cart_router)
+app.include_router(orders_router)
+
+@app.get("/")
+def home():
+    return {"message": "Twiggy Genie API is running"}
+
+
+@app.get("/health/db")
+def database_health():
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+
+        return {
+            "status": "connected",
+            "database": "Neon PostgreSQL",
+        }
+
+    except Exception:
+        return {
+            "status": "error",
+            "message": "Database connection failed",
+        }
+@app.get("/api/me")
+def get_my_profile(
+    current_user: dict = Depends(get_current_user),
+):
+    return {
+        "message": "Authentication successful",
+        "user": current_user,
+    }
