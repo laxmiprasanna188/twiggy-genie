@@ -30,7 +30,11 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=['http://localhost:3000', 'http://127.0.0.1:3000'],
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "https://twiggy-genie-oh37-c5oz94jch-laxmiprasanna188s-projects.vercel.app",
+    ],
     allow_credentials=True,
     allow_methods=['*'],
     allow_headers=['*'],
@@ -74,3 +78,4 @@ def get_my_profile(
         "user": current_user,
     }
 app.mount("/mcp", mcp_app)
+
