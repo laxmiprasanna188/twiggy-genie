@@ -5,12 +5,13 @@ from app.mcp.server import mcp_app
 from contextlib import asynccontextmanager
 from app.routers.cart import router as cart_router
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from app.routers.auth import router as auth_router
 from app.routers.orders import router as orders_router
 from app.database import engine
 from app.routers.eval import router as eval_router
-
+from app.routers.chat import router as chat_router
 from app.mcp.server import mcp, mcp_app
 import app.mcp.tools
 
@@ -27,12 +28,21 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=['http://localhost:3000', 'http://127.0.0.1:3000'],
+    allow_credentials=True,
+    allow_methods=['*'],
+    allow_headers=['*'],
+)
+
 # Register API routers
 app.include_router(eval_router)
 app.include_router(auth_router)
 app.include_router(restaurants_router)
 app.include_router(cart_router)
 app.include_router(orders_router)
+app.include_router(chat_router)
 
 @app.get("/")
 def home():

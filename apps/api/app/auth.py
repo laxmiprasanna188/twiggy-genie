@@ -4,10 +4,9 @@ import secrets
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy.orm import Session
-
-from app.database import get_db
 from sqlalchemy import text
+
+from app.database import SessionLocal
 
 security = HTTPBearer(auto_error=False)
 
@@ -25,7 +24,6 @@ def hash_bearer_token(token: str) -> str:
 
 def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
-    db: Session = Depends(get_db),
 ):
     if credentials is None:
         raise HTTPException(
@@ -35,20 +33,25 @@ def get_current_user(
 
     token_hash = hash_bearer_token(credentials.credentials)
 
-    user = db.execute(
-        text("""
-            SELECT id, email, city, address, diet,
-                   allergens_json, budget_inr
-            FROM users
-            WHERE bearer_token_hash = :token_hash
-        """),
-        {"token_hash": token_hash},
-    ).mappings().first()
+    # Use a short-lived session only for authentication.
+    with SessionLocal() as db:
+        user = db.execute(
+            text("""
+                SELECT id, email, city, address, diet,
+                       allergens_json, budget_inr
+                FROM users
+                WHERE bearer_token_hash = :token_hash
+            """),
+            {"token_hash": token_hash},
+        ).mappings().first()
 
-    if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid bearer token",
-        )
+        if user is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid bearer token",
+            )
 
-    return dict(user)
+        current_user = dict(user)
+
+    # The database session is closed before returning.
+    return current_user
