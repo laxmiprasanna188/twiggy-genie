@@ -97,7 +97,7 @@ export default function Home() {
         setAcknowledgementMessage("");
 
         const response = await fetch(
-          "http://127.0.0.1:8000/api/eval/token",
+          `${(process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000").replace(/\/$/, "")}/api/eval/token`,
           {
             method: "POST",
             headers: {
