@@ -1,3 +1,7 @@
+
+from datetime import datetime, timezone
+import uuid
+
 from mcp.server.mcpserver import Context
 from sqlalchemy import text
 
@@ -6,7 +10,6 @@ from app.mcp.server import mcp
 from app.mcp_auth import get_mcp_user
 from packages.guardrails.validators import (
     normalize_allergens,
-    dish_matches_diet,
     validate_dish,
     requires_high_value_ack,
 )
@@ -24,15 +27,11 @@ def search_restaurants(
     db = None
 
     try:
-        # Authenticate the user
         user = get_mcp_user(ctx)
-
-        # Use the user's city if no city is provided
         selected_city = city.strip() or user["city"]
 
         db = SessionLocal()
 
-        # Search restaurants
         rows = db.execute(
             text("""
                 SELECT
@@ -81,6 +80,7 @@ def search_restaurants(
         if db is not None:
             db.close()
 
+
 @mcp.tool()
 def get_menu(
     ctx: Context,
@@ -89,7 +89,6 @@ def get_menu(
     """Get a restaurant menu filtered by the user's diet and allergens."""
 
     user = get_mcp_user(ctx)
-
     db = SessionLocal()
 
     try:
@@ -107,10 +106,18 @@ def get_menu(
 
         rows = db.execute(
             text("""
-                SELECT id, restaurant_id, name, is_veg,
-                       is_jain, has_egg, price_inr,
-                       spice_level, allergens_json,
-                       prep_minutes, rating
+                SELECT
+                    id,
+                    restaurant_id,
+                    name,
+                    is_veg,
+                    is_jain,
+                    has_egg,
+                    price_inr,
+                    spice_level,
+                    allergens_json,
+                    prep_minutes,
+                    rating
                 FROM dishes
                 WHERE restaurant_id = :restaurant_id
                 ORDER BY rating DESC
@@ -146,6 +153,8 @@ def get_menu(
 
     finally:
         db.close()
+
+
 @mcp.tool()
 def add_to_cart(
     ctx: Context,
@@ -165,8 +174,15 @@ def add_to_cart(
     try:
         dish = db.execute(
             text("""
-                SELECT id, restaurant_id, name, is_veg,
-                       is_jain, has_egg, price_inr, allergens_json
+                SELECT
+                    id,
+                    restaurant_id,
+                    name,
+                    is_veg,
+                    is_jain,
+                    has_egg,
+                    price_inr,
+                    allergens_json
                 FROM dishes
                 WHERE id = :dish_id
                   AND restaurant_id = :restaurant_id
@@ -182,10 +198,14 @@ def add_to_cart(
 
         dish = dict(dish)
 
+        user_allergens = normalize_allergens(
+            user.get("allergens_json")
+        )
+
         is_valid, error = validate_dish(
             dish,
             user["diet"],
-            user.get("allergens_json"),
+            user_allergens,
         )
 
         if not is_valid:
@@ -219,6 +239,8 @@ def add_to_cart(
 
     finally:
         db.close()
+
+
 @mcp.tool()
 def view_cart(ctx: Context) -> dict:
     """View the authenticated user's cart."""
@@ -250,7 +272,7 @@ def view_cart(ctx: Context) -> dict:
 
         total = sum(
             (row["subtotal"] for row in rows),
-            0
+            0,
         )
 
         return {
@@ -261,9 +283,11 @@ def view_cart(ctx: Context) -> dict:
 
     finally:
         db.close()
+
+
 @mcp.tool()
 def preview_order(ctx: Context) -> dict:
-    """Preview the user's order before confirmation."""
+    """Preview the user's order and create a confirmation."""
 
     user = get_mcp_user(ctx)
     db = SessionLocal()
@@ -321,13 +345,23 @@ def preview_order(ctx: Context) -> dict:
             for restaurant in restaurants.values()
         )
 
+        # Create a confirmation record for this user's cart.
+        from app.routers.orders import create_order_confirmation
+
+        confirmation = create_order_confirmation(
+            current_user=user,
+            db=db,
+        )
+
         return {
             "user_id": user["id"],
             "restaurants": list(restaurants.values()),
             "total_inr": round(total, 2),
+            "confirmation_id": str(confirmation["confirmation_id"]),
+            "expires_at": str(confirmation["expires_at"]),
             "requires_high_value_ack": requires_high_value_ack(total),
             "message": (
-                "Explicit confirmation required because total exceeds ₹2,000"
+                "Explicit confirmation required because total exceeds Rs. 2,000"
                 if requires_high_value_ack(total)
                 else "Review your order and confirm before placing it"
             ),
@@ -335,13 +369,15 @@ def preview_order(ctx: Context) -> dict:
 
     finally:
         db.close()
+
+
 @mcp.tool()
 def place_order(
     ctx: Context,
     confirmation_id: str,
     acknowledge_high_value: bool = False,
 ) -> dict:
-    """Place an order using a valid order confirmation."""
+    """Place a simulated order using a valid order confirmation."""
 
     user = get_mcp_user(ctx)
     db = SessionLocal()
@@ -349,8 +385,12 @@ def place_order(
     try:
         confirmation = db.execute(
             text("""
-                SELECT id, total_inr, requires_high_value_ack,
-                       expires_at, used_at
+                SELECT
+                    id,
+                    total_inr,
+                    requires_high_value_ack,
+                    expires_at,
+                    used_at
                 FROM order_confirmations
                 WHERE id = :confirmation_id
                   AND user_id = :user_id
@@ -367,9 +407,12 @@ def place_order(
         if confirmation["used_at"] is not None:
             return {"error": "This confirmation has already been used"}
 
-        if confirmation["expires_at"] <= __import__("datetime").datetime.now(
-            __import__("datetime").timezone.utc
-        ):
+        expires_at = confirmation["expires_at"]
+
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+
+        if expires_at <= datetime.now(timezone.utc):
             return {"error": "Confirmation has expired"}
 
         if (
@@ -377,23 +420,28 @@ def place_order(
             and not acknowledge_high_value
         ):
             return {
-                "error": "Explicit acknowledgement is required for orders above ₹2,000"
+                "error": (
+                    "Explicit acknowledgement is required "
+                    "for orders above Rs. 2,000"
+                )
             }
 
-        import uuid
-        from app.routers.orders import confirm_order, ConfirmOrderRequest
+        from app.routers.orders import (
+            confirm_order,
+            ConfirmOrderRequest,
+        )
 
         result = confirm_order(
-    confirmation_id=uuid.UUID(confirmation_id),
-    payload=ConfirmOrderRequest(
-        acknowledge_high_value=acknowledge_high_value
-    ),
-    current_user=user,
-    db=db,
-)
+            confirmation_id=uuid.UUID(confirmation_id),
+            payload=ConfirmOrderRequest(
+                acknowledge_high_value=acknowledge_high_value
+            ),
+            current_user=user,
+            db=db,
+        )
 
         return {
-            "message": "Order placed successfully",
+            "message": "Simulated order placed successfully",
             "result": result,
         }
 
@@ -403,6 +451,8 @@ def place_order(
 
     finally:
         db.close()
+
+
 @mcp.tool()
 def track_order(
     ctx: Context,
@@ -443,6 +493,8 @@ def track_order(
 
     finally:
         db.close()
+
+
 @mcp.tool()
 def cancel_order(
     ctx: Context,
@@ -473,7 +525,10 @@ def cancel_order(
 
         if order["status"].lower() in ("cancelled", "delivered"):
             return {
-                "error": f"Order cannot be cancelled because its status is {order['status']}"
+                "error": (
+                    "Order cannot be cancelled because its status is "
+                    f"{order['status']}"
+                )
             }
 
         db.execute(
@@ -492,7 +547,7 @@ def cancel_order(
         db.commit()
 
         return {
-            "message": "Order cancelled successfully",
+            "message": "Simulated order cancelled successfully",
             "order_id": order_id,
             "status": "cancelled",
         }
